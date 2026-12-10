@@ -6,22 +6,22 @@ cmake_minimum_required(VERSION ${CMAKE_VERSION}) # this file comes with cmake
 # If CMAKE_DISABLE_SOURCE_CHANGES is set to true and the source directory is an
 # existing directory in our source tree, calling file(MAKE_DIRECTORY) on it
 # would cause a fatal error, even though it would be a no-op.
-if(NOT EXISTS "/home/marek/.espressif/v6.1/esp-idf/components/bootloader/subproject")
-  file(MAKE_DIRECTORY "/home/marek/.espressif/v6.1/esp-idf/components/bootloader/subproject")
+if(NOT EXISTS "C:/esp/v6.0.2/esp-idf/components/bootloader/subproject")
+  file(MAKE_DIRECTORY "C:/esp/v6.0.2/esp-idf/components/bootloader/subproject")
 endif()
 file(MAKE_DIRECTORY
-  "/home/marek/PlatformIO/Projects/ClickESP/build/bootloader"
-  "/home/marek/PlatformIO/Projects/ClickESP/build/bootloader-prefix"
-  "/home/marek/PlatformIO/Projects/ClickESP/build/bootloader-prefix/tmp"
-  "/home/marek/PlatformIO/Projects/ClickESP/build/bootloader-prefix/src/bootloader-stamp"
-  "/home/marek/PlatformIO/Projects/ClickESP/build/bootloader-prefix/src"
-  "/home/marek/PlatformIO/Projects/ClickESP/build/bootloader-prefix/src/bootloader-stamp"
+  "C:/Users/mciszynski/Documents/PlatformIO/Projects/zwiftclick_esp32/build/bootloader"
+  "C:/Users/mciszynski/Documents/PlatformIO/Projects/zwiftclick_esp32/build/bootloader-prefix"
+  "C:/Users/mciszynski/Documents/PlatformIO/Projects/zwiftclick_esp32/build/bootloader-prefix/tmp"
+  "C:/Users/mciszynski/Documents/PlatformIO/Projects/zwiftclick_esp32/build/bootloader-prefix/src/bootloader-stamp"
+  "C:/Users/mciszynski/Documents/PlatformIO/Projects/zwiftclick_esp32/build/bootloader-prefix/src"
+  "C:/Users/mciszynski/Documents/PlatformIO/Projects/zwiftclick_esp32/build/bootloader-prefix/src/bootloader-stamp"
 )
 
 set(configSubDirs )
 foreach(subDir IN LISTS configSubDirs)
-    file(MAKE_DIRECTORY "/home/marek/PlatformIO/Projects/ClickESP/build/bootloader-prefix/src/bootloader-stamp/${subDir}")
+    file(MAKE_DIRECTORY "C:/Users/mciszynski/Documents/PlatformIO/Projects/zwiftclick_esp32/build/bootloader-prefix/src/bootloader-stamp/${subDir}")
 endforeach()
 if(cfgdir)
-  file(MAKE_DIRECTORY "/home/marek/PlatformIO/Projects/ClickESP/build/bootloader-prefix/src/bootloader-stamp${cfgdir}") # cfgdir has leading slash
+  file(MAKE_DIRECTORY "C:/Users/mciszynski/Documents/PlatformIO/Projects/zwiftclick_esp32/build/bootloader-prefix/src/bootloader-stamp${cfgdir}") # cfgdir has leading slash
 endif()

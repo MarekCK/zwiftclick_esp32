@@ -1,3 +1,3 @@
 -march=rv32imc_zicsr_zifencei
 -mtune=esp-base
-"-specs=/home/marek/PlatformIO/Projects/ClickESP/build/specs/picolibc.specs"
+"-specs=C:/Users/mciszynski/Documents/PlatformIO/Projects/zwiftclick_esp32/build/specs/picolibc.specs"

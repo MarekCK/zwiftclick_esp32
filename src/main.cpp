@@ -1,20 +1,35 @@
 #include <Arduino.h>
 #include <NimBLEDevice.h>
+#include <WiFi.h>
+#include <string.h>
+#include <ESPmDNS.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+
+// =============================
+// OpenBikeControl / Wi-Fi CONFIG
+// =============================
+// Wpisz dane sieci testowej. Później zmieniasz wyłącznie te dwie wartości.
+static const char* WIFI_SSID = "ap";
+static const char* WIFI_PASSWORD = "tapeWAREc182545";
+static const uint16_t OBC_TCP_PORT = 36867;
+static const char* OBC_DEVICE_NAME = "ESP32 BikeControl";
+static const char* OBC_MDNS_HOST = "esp32-bikecontrol";
 
 // =============================
 // CONFIG
 // =============================
-// Zwift Click: Linker (8) = Pfeile, Rechter (7) = YZBA+.
-// USE_DUAL_CONNECTION 1 = mit BEIDEN verbinden, Tasten als [L]/[R] ausgeben.
-// 0 = wie bisher: nur einer (zuerst 8, Fallback 7, Timeout wenn 8 keine Events).
+// Zwift Click: left (8) = Pfeile, right (7) = YZBA+.
+// USE_DUAL_CONNECTION 1 = oba Clicki (8+7) w tym samym czasie, 0 = tylko jeden (zwykle 8, jeśli nie ma events → 7).
+
 static std::string targetName = "Zwift Click";   // Ride/SF2: "Zwift SF2"
 static const uint16_t ZWIFT_MFG_ID = 0x094A;    // Zwift manufacturer ID
-static const uint8_t ZWIFT_DEVICE_LEFT = 8;      // Links (Pfeile)
-static const uint8_t ZWIFT_DEVICE_RIGHT = 7;     // Rechts (YZBA+)
-static const uint32_t SCAN_WAIT_MS = 5000;       // Einzelmodus: warten auf anderen
-static const uint32_t SCAN_DUAL_WAIT_MS = 8000;  // Dual: so lange auf beide 7+8 warten
-static const uint32_t NO_EVENT_TIMEOUT_MS = 8000; // Einzelmodus: 8 ohne Events → zu 7 wechseln
-// Keep-Alive: periodisch Info-Request 00 08 00 an Control Point. Wichtig: Clicks gehen nach ~1 min
+static const uint8_t ZWIFT_DEVICE_LEFT = 8;      // left (Pfeile)
+static const uint8_t ZWIFT_DEVICE_RIGHT = 7;     // right (YZBA+)
+static const uint32_t SCAN_WAIT_MS = 5000;       // scan 5s 
+static const uint32_t SCAN_DUAL_WAIT_MS = 8000;  // dual scan 8s 
+static const uint32_t NO_EVENT_TIMEOUT_MS = 8000; // 
+// Keep-Alive:  Info-Request 00 08 00 an Control Point. Clicks  ~1 min
 // in Standby (Lichter aus) und senden dann keine Notifications mehr – Intervall deutlich unter 1 min.
 static const uint32_t KEEPALIVE_INTERVAL_MS = 5000;   // alle 5 s (bei 15 s schlafen Clicks ein)
 // Zusätzlich alle 30 s „RideOn“ senden (wie App?), hält Session evtl. wach. 0 = aus.
@@ -79,6 +94,31 @@ NimBLERemoteCharacteristic* pMeas = nullptr; // Notify
 NimBLERemoteCharacteristic* pCtrl = nullptr; // Write
 NimBLERemoteCharacteristic* pResp = nullptr; // Indicate/Read
 
+// =============================
+// OpenBikeControl BLE GATT + TCP
+// =============================
+static const NimBLEUUID OBC_SERVICE_UUID("d273f680-d548-419d-b9d1-fa0472345229");
+static const NimBLEUUID OBC_BUTTON_UUID("d273f681-d548-419d-b9d1-fa0472345229");
+static const NimBLEUUID OBC_HAPTIC_UUID("d273f682-d548-419d-b9d1-fa0472345229");
+static const NimBLEUUID OBC_APP_INFO_UUID("d273f683-d548-419d-b9d1-fa0472345229");
+static const uint8_t OBC_MSG_BUTTON_STATE = 0x01;
+static const uint8_t OBC_SHIFT_UP = 0x01;
+static const uint8_t OBC_SHIFT_DOWN = 0x02;
+static const uint32_t OBC_BUTTON_RELEASE_MS = 50;
+
+static NimBLEServer* obcServer = nullptr;
+static NimBLECharacteristic* obcButtonCharacteristic = nullptr;
+static NimBLEAdvertising* obcAdvertising = nullptr;
+static QueueHandle_t shiftQueue = nullptr;
+static bool obcShiftActive = false;
+static uint8_t obcActiveShiftId = 0;
+static uint32_t obcShiftPressAt = 0;
+
+static WiFiServer obcTcpServer(OBC_TCP_PORT);
+static WiFiClient obcTcpClient;
+static bool obcTcpStarted = false;
+static bool obcMdnsStarted = false;
+
 
 // =============================
 // Helpers: protobuf varint decode
@@ -112,6 +152,27 @@ static void printPressedButtons(uint32_t buttonMap, const char* prefix = nullptr
   auto pressed = [&](uint32_t mask) -> bool { return (buttonMap & mask) == 0; };
   if (prefix) Serial.print(prefix);
 
+  // Zwift Click używa odwrotnej logiki bitów: 0 = wciśnięty.
+  // Każdy Click ma osobny zestaw bitów SHIFT, więc śledzimy zbocza osobno.
+  static uint32_t previousLeftMap = 0xFFFFFFFFUL;
+  static uint32_t previousRightMap = 0xFFFFFFFFUL;
+  const bool fromLeft = (prefix != nullptr && strcmp(prefix, "[L] ") == 0);
+  const bool fromRight = (prefix != nullptr && strcmp(prefix, "[R] ") == 0);
+  uint32_t* previousMap = fromRight ? &previousRightMap : &previousLeftMap;
+  if (fromLeft || fromRight) {
+    const uint32_t upMask = fromLeft ? 0x00000200UL : 0x00002000UL;
+    const uint32_t downMask = fromLeft ? 0x00000400UL : 0x00004000UL;
+    if ((buttonMap & upMask) == 0 && (*previousMap & upMask) != 0) {
+      const uint8_t id = OBC_SHIFT_UP;
+      if (shiftQueue) xQueueSend(shiftQueue, &id, 0);
+    }
+    if ((buttonMap & downMask) == 0 && (*previousMap & downMask) != 0) {
+      const uint8_t id = OBC_SHIFT_DOWN;
+      if (shiftQueue) xQueueSend(shiftQueue, &id, 0);
+    }
+    *previousMap = buttonMap;
+  }
+
 #if LOG_COMPACT
   // Eine Zeile: "KEY: LEFT" oder "[L] KEY: LEFT"
   Serial.print("KEY: ");
@@ -134,6 +195,123 @@ static void printPressedButtons(uint32_t buttonMap, const char* prefix = nullptr
 }
 
 // =============================
+// OpenBikeControl helpers
+// =============================
+class OBCServerCallbacks : public NimBLEServerCallbacks {
+  void onConnect(NimBLEServer* server, NimBLEConnInfo& connInfo) override {
+    Serial.println("[OBC] BLE GATT client connected");
+  }
+  void onDisconnect(NimBLEServer* server, NimBLEConnInfo& connInfo, int reason) override {
+    Serial.printf("[OBC] BLE GATT client disconnected, reason=%d; restarting advertising\n", reason);
+    NimBLEDevice::startAdvertising();
+  }
+};
+
+static void initOBCGattServer() {
+  obcServer = NimBLEDevice::createServer();
+  obcServer->setCallbacks(new OBCServerCallbacks(), false);
+  NimBLEService* service = obcServer->createService(OBC_SERVICE_UUID);
+
+  obcButtonCharacteristic = service->createCharacteristic(
+      OBC_BUTTON_UUID, NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY);
+  const uint8_t initialState[3] = { OBC_MSG_BUTTON_STATE, 0x00, 0x00 };
+  obcButtonCharacteristic->setValue(initialState, sizeof(initialState));
+
+  service->createCharacteristic(
+      OBC_HAPTIC_UUID, NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR);
+  service->createCharacteristic(
+      OBC_APP_INFO_UUID, NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR);
+  // service->start();
+
+  obcAdvertising = NimBLEDevice::getAdvertising();
+  obcAdvertising->addServiceUUID(OBC_SERVICE_UUID);
+  obcAdvertising->start();
+  Serial.println("[OBC] GATT service and advertising started");
+  Serial.println("[OBC] Service UUID: d273f680-d548-419d-b9d1-fa0472345229");
+}
+
+static void obcSendButton(uint8_t buttonId, uint8_t state) {
+  uint8_t msg[3] = { OBC_MSG_BUTTON_STATE, buttonId, state };
+  if (obcButtonCharacteristic) {
+    obcButtonCharacteristic->setValue(msg, sizeof(msg));
+    obcButtonCharacteristic->notify();
+  }
+  if (obcTcpClient && obcTcpClient.connected()) {
+    size_t sent = obcTcpClient.write(msg, sizeof(msg));
+    if (sent != sizeof(msg)) Serial.println("[OBC] TCP button packet send incomplete");
+  }
+  Serial.printf("[OBC] SHIFT id=0x%02X state=%u\n", buttonId, state);
+}
+
+static void processOBCShiftQueue() {
+  const uint32_t now = millis();
+  if (obcShiftActive) {
+    if (now - obcShiftPressAt >= OBC_BUTTON_RELEASE_MS) {
+      obcSendButton(obcActiveShiftId, 0x00);
+      obcShiftActive = false;
+    }
+    return;
+  }
+  uint8_t nextShift = 0;
+  if (shiftQueue && xQueueReceive(shiftQueue, &nextShift, 0) == pdTRUE) {
+    obcActiveShiftId = nextShift;
+    obcSendButton(obcActiveShiftId, 0x01);
+    obcShiftPressAt = now;
+    obcShiftActive = true;
+  }
+}
+
+static void startOBCNetworkServices() {
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (!obcMdnsStarted) {
+    if (MDNS.begin(OBC_MDNS_HOST)) {
+      MDNS.setInstanceName(OBC_DEVICE_NAME);
+      MDNS.addService("openbikecontrol", "tcp", OBC_TCP_PORT);
+      MDNS.addServiceTxt("openbikecontrol", "tcp", "id", "1337");
+      MDNS.addServiceTxt("openbikecontrol", "tcp", "manufacturer", "ESP32");
+      MDNS.addServiceTxt("openbikecontrol", "tcp", "model", "BikeControl");
+      MDNS.addServiceTxt("openbikecontrol", "tcp", "name", OBC_DEVICE_NAME);
+      MDNS.addServiceTxt("openbikecontrol", "tcp", "service-uuids", "d273f680-d548-419d-b9d1-fa0472345229");
+      MDNS.addServiceTxt("openbikecontrol", "tcp", "version", "0x01");
+      obcMdnsStarted = true;
+      Serial.println("[OBC] mDNS _openbikecontrol._tcp registered");
+    } else {
+      Serial.println("[OBC] mDNS start failed; will retry");
+    }
+  }
+  if (!obcTcpStarted) {
+    obcTcpServer.begin();
+    obcTcpServer.setNoDelay(true);
+    obcTcpStarted = true;
+    Serial.printf("[OBC] TCP server listening on %u\n", OBC_TCP_PORT);
+  }
+}
+
+static void processOBCTcp() {
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (!obcTcpClient || !obcTcpClient.connected()) {
+    WiFiClient incoming = obcTcpServer.accept();
+    if (incoming) {
+      obcTcpClient = incoming;
+      obcTcpClient.setNoDelay(true);
+      const uint8_t statusMsg[3] = { 0x02, 0xFF, 0x01 };
+      obcTcpClient.write(statusMsg, sizeof(statusMsg));
+      Serial.println("[OBC] TCP client connected; status packet sent");
+    }
+  } else {
+    // Oryginalny serwer odbierał dane, ale nie interpretował ich.
+    while (obcTcpClient.available()) (void)obcTcpClient.read();
+  }
+}
+
+static void initOBCWiFi() {
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  Serial.printf("[WiFi] Connecting to SSID: %s\n", WIFI_SSID);
+}
+
+// =============================
 // NOTIFY / INDICATE callbacks
 // =============================
 void onMeasNotify(NimBLERemoteCharacteristic* pChar, uint8_t* pData, size_t length, bool isNotify) {
@@ -148,7 +326,6 @@ void onMeasNotify(NimBLERemoteCharacteristic* pChar, uint8_t* pData, size_t leng
   if (length > (size_t)DEBUG_NOTIFY_MAX_BYTES) Serial.print(" ...");
   Serial.println();
 #elif LOG_EVT_ALWAYS
-  // Kurz bestätigen dass was ankommt (nur bei 0x23 ausführlich, sonst eine Zeile)
   if (msgId != 0x23)
     Serial.printf("EVT msgId=0x%02X len=%u\n", (unsigned)msgId, (unsigned)length);
 #endif
@@ -422,7 +599,7 @@ static void sendRideOnKeepalive(NimBLERemoteCharacteristic* ctrl) {
 void setup() {
   Serial.begin(115200);
   delay(1500);
-  Serial.println("Start ESP32 (Zwift Ride / SF2 Reader)...");
+  Serial.println("Start ESP32-C3 (Zwift Click + OpenBikeControl)...");
   onlyRightNextScan = false;
 #if USE_DUAL_CONNECTION
   pDeviceLeft = nullptr; pDeviceRight = nullptr;
@@ -432,8 +609,16 @@ void setup() {
   Serial.printf("Suche: '%s' (zuerst linker 8, sonst rechter 7)\n", targetName.c_str());
 #endif
 
-  NimBLEDevice::init("ESP32_Zwift_SF2");
+  NimBLEDevice::init(OBC_DEVICE_NAME);
   NimBLEDevice::setPower(ESP_PWR_LVL_P9);
+
+  shiftQueue = xQueueCreate(12, sizeof(uint8_t));
+  if (!shiftQueue) Serial.println("[OBC] ERROR: shift queue allocation failed");
+
+  // Jednocześnie uruchamiamy GATT Server (MyWhoosh/OpenBikeControl)
+  // i pozostawiamy centralne skanowanie/połączenia ze Zwift Click.
+  initOBCGattServer();
+  initOBCWiFi();
 
   NimBLEScan* scan = NimBLEDevice::getScan();
   scan->setScanCallbacks(new MyScanCallbacks());
@@ -449,6 +634,16 @@ void setup() {
 // LOOP
 // =============================
 void loop() {
+  processOBCShiftQueue();
+  startOBCNetworkServices();
+  processOBCTcp();
+
+  static uint32_t lastWifiLog = 0;
+  if (WiFi.status() != WL_CONNECTED && millis() - lastWifiLog > 10000) {
+    lastWifiLog = millis();
+    Serial.printf("[WiFi] Waiting for connection, status=%d\n", (int)WiFi.status());
+  }
+
 #if USE_DUAL_CONNECTION
   // Phase 0: Timeout ohne Linken (8) → Phase 2: nach Rechten (7) suchen
   if (dualState == 0 && (millis() - scanStartTime >= SCAN_DUAL_WAIT_MS)) {
