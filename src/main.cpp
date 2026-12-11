@@ -1,3 +1,5 @@
+
+
 #include <Arduino.h>
 #include <NimBLEDevice.h>
 #include <WiFi.h>
@@ -9,42 +11,71 @@
 // =============================
 // OpenBikeControl / Wi-Fi CONFIG
 // =============================
-// Wpisz dane sieci testowej. Później zmieniasz wyłącznie te dwie wartości.
-static const char* WIFI_SSID = "ap";
-static const char* WIFI_PASSWORD = "tapeWAREc182545";
+// Enter test network credentials.
+// Later you only need to change these two values.
+static const char* WIFI_SSID = "MW40V_168D";
+static const char* WIFI_PASSWORD = "02854333";
 static const uint16_t OBC_TCP_PORT = 36867;
+
 static const char* OBC_DEVICE_NAME = "ESP32 BikeControl";
 static const char* OBC_MDNS_HOST = "esp32-bikecontrol";
 
 // =============================
 // CONFIG
 // =============================
-// Zwift Click: left (8) = Pfeile, right (7) = YZBA+.
-// USE_DUAL_CONNECTION 1 = oba Clicki (8+7) w tym samym czasie, 0 = tylko jeden (zwykle 8, jeśli nie ma events → 7).
+
+// Zwift Click:
+// left (device 8) = arrows
+// right (device 7) = Y/Z/B/A +
+
+/*
+ * USE_DUAL_CONNECTION
+ *
+ * 1 = connect to both Zwift Click controllers (8 + 7)
+ * 0 = connect to a single controller only
+ *
+ * Normally controller 8 is preferred.
+ * If no button events are received, fallback to controller 7.
+ */
 
 static std::string targetName = "Zwift Click";   // Ride/SF2: "Zwift SF2"
 static const uint16_t ZWIFT_MFG_ID = 0x094A;    // Zwift manufacturer ID
-static const uint8_t ZWIFT_DEVICE_LEFT = 8;      // left (Pfeile)
+static const uint8_t ZWIFT_DEVICE_LEFT = 8;      // left (arrows)
 static const uint8_t ZWIFT_DEVICE_RIGHT = 7;     // right (YZBA+)
 static const uint32_t SCAN_WAIT_MS = 5000;       // scan 5s 
 static const uint32_t SCAN_DUAL_WAIT_MS = 8000;  // dual scan 8s 
 static const uint32_t NO_EVENT_TIMEOUT_MS = 8000; // 
-// Keep-Alive:  Info-Request 00 08 00 an Control Point. Clicks  ~1 min
-// in Standby (Lichter aus) und senden dann keine Notifications mehr – Intervall deutlich unter 1 min.
-static const uint32_t KEEPALIVE_INTERVAL_MS = 5000;   // alle 5 s (bei 15 s schlafen Clicks ein)
-// Zusätzlich alle 30 s „RideOn“ senden (wie App?), hält Session evtl. wach. 0 = aus.
+// Keep-alive:
+// Send Info Request (00 08 00) to the Control Point.
+//
+// Zwift Click enters standby after about 1 minute
+// (LEDs turn off and notifications stop).
+//
+// The keep-alive interval must therefore be significantly
+// shorter than the standby timeout.
+
+
+static const uint32_t KEEPALIVE_INTERVAL_MS = 5000;   
+// Additionally send "RideOn" every 30 seconds.
+// This may help keep the session active.
+// Set to 0 to disable.
 static const uint32_t RIDEON_KEEPALIVE_MS = 30000;
 
-#define USE_DUAL_CONNECTION  1
+#define USE_DUAL_CONNECTION  0
 
-// Logging: 0 = nur Tasten + kurze EVT-Zeile, 1 = jede Notification als Hex (Debug)
-#define DEBUG_NOTIFY_RAW  0
+// Logging:
+// 0 = only button events and short EVT messages
+// 1 = dump every notification as hex (debug)
+
+#define DEBUG_NOTIFY_RAW  1
 #if DEBUG_NOTIFY_RAW
   #define DEBUG_NOTIFY_MAX_BYTES  48
 #endif
-// Kompakte Zeile pro Tastendruck (z.B. "KEY: LEFT" oder "KEY: A,UP")
+// Compact button log output:
+// Example:
+//   KEY: LEFT
+//   KEY: A,UP
 #define LOG_COMPACT  1
-// Jede eingehende Notification kurz bestätigen (msgId), damit man sieht ob überhaupt was ankommt
 #define LOG_EVT_ALWAYS  1
 
 // Service UUIDs: old vs new (Jan 2025 change) :contentReference[oaicite:5]{index=5}
@@ -65,17 +96,26 @@ NimBLEAdvertisedDevice* pDevice = nullptr;
 NimBLEClient* pClient = nullptr;
 bool doConnect = false;
 
-// Scan: zuerst auf 8 warten, sonst 7; nach "8 ohne Events" nur noch 7
+// Scan logic:
+// Prefer controller 8 first.
+// If controller 8 never produces button events,
+// try controller 7 on the next scan.
 static NimBLEAdvertisedDevice* pDeviceCandidate = nullptr;
 static uint32_t scanStartTime = 0;
-static bool onlyRightNextScan = false;   // true = einmal 8 ohne Events gehabt → nur noch 7
+static bool onlyRightNextScan = false;   // true = only 8 without events → only 7
+static uint8_t connectedDeviceId = 0;    
+static uint32_t connectionTime = 0;      
+static uint32_t lastKeypressTime = 0;    
 
-// Nach Verbindung: bei 8 prüfen ob Events kommen, sonst auf 7 wechseln
-static uint8_t connectedDeviceId = 0;    // 7 oder 8
-static uint32_t connectionTime = 0;      // wann setupRideSession fertig
-static uint32_t lastKeypressTime = 0;    // letzter 0x23 Empfang
-
-// Dual-Modus: zuerst LINKEN (8) verbinden + Handshake („Signal“ an rechten), dann RECHTEN (7) suchen und verbinden
+// Dual-controller mode:
+//
+// First connect to the left controller (8)
+// and perform the Ride handshake.
+//
+// This signals the right controller.
+//
+// After that search for and connect to
+// the right controller (7).
 static NimBLEAdvertisedDevice* pDeviceLeft = nullptr;
 static NimBLEAdvertisedDevice* pDeviceRight = nullptr;
 static NimBLEClient* pClientLeft = nullptr;
@@ -135,12 +175,17 @@ static bool readVarint(const uint8_t* data, size_t len, size_t& i, uint32_t& out
   return false;
 }
 
-// Button-Masken nach Makinolo Zwift Ride .proto (inverse Logik: bit=0 = gedrückt)
+// Button masks from Makinolo Zwift Ride protocol.
+//
+// Bit logic is inverted:
+// bit = 0 -> button pressed
+// bit = 1 -> button released
+//
 // https://www.makinolo.com/blog/2024/07/26/zwift-ride-protocol/
 struct Btn { uint32_t mask; const char* name; };
 static const Btn kButtons[] = {
   { 0x00000001, "LEFT" },   { 0x00000002, "UP" },     { 0x00000004, "RIGHT" },  { 0x00000008, "DOWN" },
-  { 0x00000010, "A" },      { 0x00000020, "B" },      { 0x00000040, "Y" },      { 0x00000100, "Z" },  // Z = 0x100 laut .proto
+  { 0x00000010, "A" },      { 0x00000020, "B" },      { 0x00000040, "Y" },      { 0x00000100, "Z" },  // Z = 0x100 according to .proto
   { 0x00000200, "SHFT_UP_L" }, { 0x00000400, "SHFT_DN_L" },
   { 0x00000800, "POWERUP_L" }, { 0x00001000, "ONOFF_L" },
   { 0x00002000, "SHFT_UP_R" }, { 0x00004000, "SHFT_DN_R" },
@@ -152,8 +197,8 @@ static void printPressedButtons(uint32_t buttonMap, const char* prefix = nullptr
   auto pressed = [&](uint32_t mask) -> bool { return (buttonMap & mask) == 0; };
   if (prefix) Serial.print(prefix);
 
-  // Zwift Click używa odwrotnej logiki bitów: 0 = wciśnięty.
-  // Każdy Click ma osobny zestaw bitów SHIFT, więc śledzimy zbocza osobno.
+  // Zwift Click uses inverted bit logic: 0 = pressed.
+  // Each Click has a separate set of SHIFT bits, so we track edges individually.
   static uint32_t previousLeftMap = 0xFFFFFFFFUL;
   static uint32_t previousRightMap = 0xFFFFFFFFUL;
   const bool fromLeft = (prefix != nullptr && strcmp(prefix, "[L] ") == 0);
@@ -174,7 +219,10 @@ static void printPressedButtons(uint32_t buttonMap, const char* prefix = nullptr
   }
 
 #if LOG_COMPACT
-  // Eine Zeile: "KEY: LEFT" oder "[L] KEY: LEFT"
+// One-line compact output:
+// Example:
+//   KEY: LEFT
+//   [L] KEY: LEFT
   Serial.print("KEY: ");
   bool first = true;
   for (size_t i = 0; i < kNumButtons; i++) {
@@ -187,7 +235,7 @@ static void printPressedButtons(uint32_t buttonMap, const char* prefix = nullptr
   if (first) Serial.print("(none)");
   Serial.println();
 #else
-  // Ausführlich: jede Taste eigene Zeile
+  // Detailed output: each button on a separate line
   for (size_t i = 0; i < kNumButtons; i++) {
     if (pressed(kButtons[i].mask)) Serial.printf("  - %s\n", kButtons[i].name);
   }
@@ -207,6 +255,19 @@ class OBCServerCallbacks : public NimBLEServerCallbacks {
   }
 };
 
+class ButtonCallbacks : public NimBLECharacteristicCallbacks {
+    void onSubscribe(
+        NimBLECharacteristic* c,
+        NimBLEConnInfo& connInfo,
+        uint16_t subValue) override
+    {
+        Serial.printf(
+            "[OBC] subscribe value=%u\n",
+            subValue);
+    }
+};
+
+
 static void initOBCGattServer() {
   obcServer = NimBLEDevice::createServer();
   obcServer->setCallbacks(new OBCServerCallbacks(), false);
@@ -217,11 +278,14 @@ static void initOBCGattServer() {
   const uint8_t initialState[3] = { OBC_MSG_BUTTON_STATE, 0x00, 0x00 };
   obcButtonCharacteristic->setValue(initialState, sizeof(initialState));
 
+obcButtonCharacteristic->setCallbacks(
+    new ButtonCallbacks());
+
   service->createCharacteristic(
       OBC_HAPTIC_UUID, NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR);
   service->createCharacteristic(
       OBC_APP_INFO_UUID, NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR);
-  // service->start();
+  service->start();
 
   obcAdvertising = NimBLEDevice::getAdvertising();
   obcAdvertising->addServiceUUID(OBC_SERVICE_UUID);
@@ -232,16 +296,20 @@ static void initOBCGattServer() {
 
 static void obcSendButton(uint8_t buttonId, uint8_t state) {
   uint8_t msg[3] = { OBC_MSG_BUTTON_STATE, buttonId, state };
+  bool rc = false;
+  // bool rc = obcButtonCharacteristic->notify();
   if (obcButtonCharacteristic) {
     obcButtonCharacteristic->setValue(msg, sizeof(msg));
-    obcButtonCharacteristic->notify();
+    rc = obcButtonCharacteristic->notify();
   }
   if (obcTcpClient && obcTcpClient.connected()) {
     size_t sent = obcTcpClient.write(msg, sizeof(msg));
     if (sent != sizeof(msg)) Serial.println("[OBC] TCP button packet send incomplete");
   }
+  Serial.printf("[OBC] notify rc=%d [%02X %02X %02X]\n", rc, msg[0], msg[1], msg[2]);
   Serial.printf("[OBC] SHIFT id=0x%02X state=%u\n", buttonId, state);
 }
+
 
 static void processOBCShiftQueue() {
   const uint32_t now = millis();
@@ -299,7 +367,8 @@ static void processOBCTcp() {
       Serial.println("[OBC] TCP client connected; status packet sent");
     }
   } else {
-    // Oryginalny serwer odbierał dane, ale nie interpretował ich.
+    // Original OpenBikeControl server receives data,
+    // but currently we do not interpret it.
     while (obcTcpClient.available()) (void)obcTcpClient.read();
   }
 }
@@ -332,7 +401,12 @@ void onMeasNotify(NimBLERemoteCharacteristic* pChar, uint8_t* pData, size_t leng
 
   if (msgId == 0x23) lastKeypressTime = millis();
 
-  // Ride keypress message id is 0x23 (Lead + 2. Controller im gleichen ButtonMap)
+// Ride button event message.
+//
+// Message ID 0x23 contains a protobuf
+// RideKeyPadStatus structure.
+//
+// Field 1 = ButtonMap
   if (msgId == 0x23) {
     // After 0x23 follows protobuf RideKeyPadStatus: field 1 = ButtonMap (tag 0x08, varint)
     size_t i = 1;
@@ -366,7 +440,8 @@ void onMeasNotify(NimBLERemoteCharacteristic* pChar, uint8_t* pData, size_t leng
       }
     }
 
-    // Fallback: manche Firmwares legen Bitmap direkt nach 0x23 (4 Byte LE)
+  // Some firmware versions place the bitmap
+// directly after 0x23 as a 32-bit little-endian value.
     if (!parsed && length >= 5) {
       buttonMap = (uint32_t)pData[1] | ((uint32_t)pData[2] << 8) | ((uint32_t)pData[3] << 16) | ((uint32_t)pData[4] << 24);
     }
@@ -379,7 +454,7 @@ void onMeasNotify(NimBLERemoteCharacteristic* pChar, uint8_t* pData, size_t leng
     else if (pDualRightMeas && pChar == pDualRightMeas) sidePrefix = "[R] ";
     printPressedButtons(buttonMap, sidePrefix);
   } else if (DEBUG_NOTIFY_RAW) {
-    // Idle 0x19/0x15 – nur bei Debug ausgeben
+   // Idle events such as 0x19 / 0x15.
     Serial.printf("… msgId=0x%02X (len=%u) RAW:", msgId, (unsigned)length);
     for (size_t i = 0; i < length && i < 32; i++) Serial.printf(" %02X", pData[i]);
     if (length > 32) Serial.print(" ...");
@@ -399,11 +474,11 @@ void onRespIndicate(NimBLERemoteCharacteristic* pChar, uint8_t* pData, size_t le
 // =============================
 class MyClientCallback : public NimBLEClientCallbacks {
   void onConnect(NimBLEClient* pclient) override {
-    Serial.println("✅ Verbunden!");
+    Serial.println("✅ Connected!");
   }
 
   void onDisconnect(NimBLEClient* pclient, int reason) override {
-    Serial.printf("❌ Getrennt (Code: %d). Rescan...\n", reason);
+    Serial.printf("❌ Disconnected (code: %d). Rescan...\n", reason);
     pRcSvc = nullptr; pMeas = nullptr; pCtrl = nullptr; pResp = nullptr;
     if (pDeviceCandidate) { delete pDeviceCandidate; pDeviceCandidate = nullptr; }
     scanStartTime = millis();
@@ -412,11 +487,14 @@ class MyClientCallback : public NimBLEClientCallbacks {
 };
 
 #if USE_DUAL_CONNECTION
-// Disconnect-Callback für Dual: einer weg → beide trennen, Rescan, wieder beide verbinden
+// Dual-controller disconnect callback:
+//
+// If either controller disconnects,
+// drop both connections and restart discovery.
 class DualClientCallbacks : public NimBLEClientCallbacks {
   void onConnect(NimBLEClient* pclient) override {}
   void onDisconnect(NimBLEClient* pclient, int reason) override {
-    Serial.printf("❌ Dual: Controller getrennt (Code: %d). Rescan...\n", reason);
+    Serial.printf("❌ Dual: controller disconnected (code: %d). Rescan...\n", reason);
     if (pclient == pClientLeft) pClientLeft = nullptr;
     else if (pclient == pClientRight) pClientRight = nullptr;
     pDualLeftMeas = nullptr; pDualRightMeas = nullptr;
@@ -426,7 +504,7 @@ class DualClientCallbacks : public NimBLEClientCallbacks {
     if (pDeviceLeft) { delete pDeviceLeft; pDeviceLeft = nullptr; }
     if (pDeviceRight) { delete pDeviceRight; pDeviceRight = nullptr; }
     scanStartTime = millis();
-    dualState = 0;  // wieder zuerst Linken (8) suchen
+    dualState = 0;  // search for the left controller (8) again first
     NimBLEDevice::getScan()->start(0, false);
   }
 };
@@ -439,36 +517,46 @@ class MyScanCallbacks : public NimBLEScanCallbacks {
   void onResult(const NimBLEAdvertisedDevice* advertisedDevice) override {
     std::string name = advertisedDevice->getName();
     if (!name.empty()) {
-      Serial.printf("Gefunden: %s %s (RSSI: %d)\n", name.c_str(), advertisedDevice->getAddress().toString().c_str(), advertisedDevice->getRSSI());
+      Serial.printf("Found: %s %s (RSSI: %d)\n", name.c_str(), advertisedDevice->getAddress().toString().c_str(), advertisedDevice->getRSSI());
     }
 
     if (name != targetName) return;
 
-    uint8_t devId = 0;  // 0 = unbekannt
+    uint8_t devId = 0;  // 0 = unknown
     if (advertisedDevice->getManufacturerDataCount() > 0) {
       std::string mfg = advertisedDevice->getManufacturerData(0);
       if (mfg.length() >= 3) {
         uint16_t mfgId = (uint16_t)(uint8_t)mfg[0] | ((uint16_t)(uint8_t)mfg[1] << 8);
         if (mfgId == ZWIFT_MFG_ID) devId = (uint8_t)mfg[2];
       }
+      Serial.printf(
+    "MFG devId=%u\n",
+    devId);
     }
 
 #if USE_DUAL_CONNECTION
-    // Name-Fallback: „Zwift Click“ auch wenn Werbename gekürzt ist
+   // Name fallback:
+//
+// Some firmware versions advertise a shortened name.
+//
+// Treat any device containing "Zwift Click"
+// as a valid controller candidate.
     bool isZwiftClick = (name == targetName) || (name.find("Zwift Click") != std::string::npos);
     bool asLeft  = (devId == ZWIFT_DEVICE_LEFT) || (devId == 0 && isZwiftClick);
     bool asRight = (devId == ZWIFT_DEVICE_RIGHT) || (devId == 0 && isZwiftClick);
     if (dualState == 0 && asLeft) {
-      Serial.printf("📱 Linker (8) gefunden %s – verbinde zuerst mit ihm (Handshake = Signal an rechten).\n", advertisedDevice->getAddress().toString().c_str());
+      Serial.printf("📱 Left (8) controller found at %s – connect to it first (handshake = signal to right controller).\n", advertisedDevice->getAddress().toString().c_str());
       pDeviceLeft = new NimBLEAdvertisedDevice(*advertisedDevice);
       NimBLEDevice::getScan()->stop();
       doConnectDual = true;
       dualState = 1;
     } else if (dualState == 2 && (asRight || isZwiftClick)) {
-      // Rechter: anderes Gerät als Linken (Adresse), sonst gleiches Click zweimal
+     // Right controller:
+     // Ignore the same device address,
+     // otherwise the same controller could be connected twice.
       if (pDeviceLeft && advertisedDevice->getAddress() == pDeviceLeft->getAddress())
         return;
-      Serial.printf("📱 Rechter (7) gefunden %s – verbinde jetzt.\n", advertisedDevice->getAddress().toString().c_str());
+      Serial.printf("📱 Right (7) controller found at %s – connecting now.\n", advertisedDevice->getAddress().toString().c_str());
       pDeviceRight = new NimBLEAdvertisedDevice(*advertisedDevice);
       NimBLEDevice::getScan()->stop();
       dualState = 3;
@@ -476,11 +564,13 @@ class MyScanCallbacks : public NimBLEScanCallbacks {
     return;
 #endif
 
-    // Nur noch rechten (7): 8 hat zuvor keine Events geliefert
+    // If controller 8 produced no events,
+    // ignore it and connect only to controller 7.
+
     if (onlyRightNextScan) {
-      if (devId == ZWIFT_DEVICE_LEFT) return;  // 8 ignorieren
+      if (devId == ZWIFT_DEVICE_LEFT) return;  
       if (devId == ZWIFT_DEVICE_RIGHT) {
-        Serial.printf("🎯 Rechter Controller (7) %s – verbinde (nur 7 nach Timeout).\n", advertisedDevice->getAddress().toString().c_str());
+        Serial.printf("🎯 Right controller (7) %s – connect (7 only after timeout).\n", advertisedDevice->getAddress().toString().c_str());
         if (pDeviceCandidate) { delete pDeviceCandidate; pDeviceCandidate = nullptr; }
         pDevice = new NimBLEAdvertisedDevice(*advertisedDevice);
         connectedDeviceId = ZWIFT_DEVICE_RIGHT;
@@ -490,9 +580,11 @@ class MyScanCallbacks : public NimBLEScanCallbacks {
       }
     }
 
-    // Normal: Zuerst LINKEN (8) versuchen (Pfeile+YZBA), sonst 7 (YZBA)
+    // Default behavior:
+    // Try controller 8 first (arrows + YZBA),
+    // then controller 7 (YZBA).
     if (devId == ZWIFT_DEVICE_LEFT) {
-      Serial.printf("🎯 Linker Controller (8) %s – verbinde (Pfeile+YZBA?).\n", advertisedDevice->getAddress().toString().c_str());
+      Serial.printf("🎯 Left controller (8) %s – connect (arrows+YZBA?).\n", advertisedDevice->getAddress().toString().c_str());
       if (pDeviceCandidate) { delete pDeviceCandidate; pDeviceCandidate = nullptr; }
       pDevice = new NimBLEAdvertisedDevice(*advertisedDevice);
       connectedDeviceId = ZWIFT_DEVICE_LEFT;
@@ -501,14 +593,13 @@ class MyScanCallbacks : public NimBLEScanCallbacks {
       return;
     }
     if (devId == ZWIFT_DEVICE_RIGHT) {
-      Serial.printf("⏳ Rechter Controller (7) %s – warte auf linken (8)...\n", advertisedDevice->getAddress().toString().c_str());
+      Serial.printf("⏳ Right controller (7) %s – waiting for left (8)...\n", advertisedDevice->getAddress().toString().c_str());
       if (pDeviceCandidate) delete pDeviceCandidate;
       pDeviceCandidate = new NimBLEAdvertisedDevice(*advertisedDevice);
       return;
     }
-
-    // Kein 7/8 → sofort verbinden
-    Serial.println("🎯 Verbinde (Device-ID unbekannt)...");
+    // no 7 nor 8
+    Serial.println("🎯 Connecting (device ID unknown)...");
     pDevice = new NimBLEAdvertisedDevice(*advertisedDevice);
     connectedDeviceId = 0;
     NimBLEDevice::getScan()->stop();
@@ -525,13 +616,32 @@ static bool pickCharacteristicsByProperties(NimBLERemoteService* svc) {
   pCtrl = svc->getCharacteristic(RC_CTRL_CHAR_OLD);
   pResp = svc->getCharacteristic(RC_RESP_CHAR_OLD);
 
-  if (pMeas && pCtrl && pResp) return true;
 
-  // 2) Otherwise enumerate all characteristics and select by properties:
-  //    - Measurement: NOTIFY
-  //    - Control Point: WRITE or WRITE_NR
-  //    - Response: INDICATE (and often READ)
+
+  if (pMeas && pCtrl && pResp) return true;
+// Otherwise inspect all characteristics
+// and infer their role from properties:
+//
+// notify  -> Measurement
+// write   -> Control Point
+// indicate -> Response
   auto chars = svc->getCharacteristics(true);
+
+
+for (auto* c : chars) {
+
+    Serial.printf(
+        "CHAR %s  R=%d W=%d WNR=%d N=%d I=%d\n",
+        c->getUUID().toString().c_str(),
+        c->canRead(),
+        c->canWrite(),
+        c->canWriteNoResponse(),
+        c->canNotify(),
+        c->canIndicate()
+    );
+}
+
+
   for (auto* c : chars) {
     if (!pMeas && c->canNotify()) pMeas = c;
     if (!pCtrl && (c->canWrite() || c->canWriteNoResponse())) pCtrl = c;
@@ -542,34 +652,43 @@ static bool pickCharacteristicsByProperties(NimBLERemoteService* svc) {
 }
 
 static bool setupRideSession() {
-  // Subscribe indications for response characteristic
+  // Subscribe to indications on the response characteristic.
   if (pResp->canIndicate()) {
     if (!pResp->subscribe(true, onRespIndicate)) {
-      Serial.println("⚠️ Konnte Indications nicht abonnieren (Resp).");
+      Serial.println("⚠️ Could not subscribe to indications (Resp).");
     }
   }
 
-  // Ride handshake: write ASCII "RideOn" to Control Point, receive "RideOn" in indication
+  // Ride handshake:
+//
+// Send ASCII string "RideOn" to the Control Point.
+//
+// A valid controller should answer with
+// "RideOn" through the response characteristic.
   const char* rideOn = "RideOn";
-  Serial.println("➡️ Sende Handshake: RideOn");
+  Serial.println("➡️ Sending handshake: RideOn");
   bool ok = pCtrl->writeValue((uint8_t*)rideOn, strlen(rideOn), true);
   if (!ok) {
-    Serial.println("❌ RideOn write fehlgeschlagen.");
+    Serial.println("❌ RideOn write failed.");
     return false;
   }
-  delay(400);   // Indication abwarten
+  delay(400);   // Wait for indication
 
-  // Optional: Info-Request (Kommando 0, Leer-Nachricht) – manche Firmwares reagieren
-  // darauf und melden/koppeln den 2. Controller (Pfeile). Siehe Makinolo Ride-Protokoll.
+// Optional Info Request.
+//
+// Some firmware versions react to this command
+// and announce/pair the secondary controller.
+//
+// See Makinolo Ride protocol documentation.
   const uint8_t infoRequest[] = { 0x00, 0x08, 0x00 };
-  Serial.println("➡️ Sende Info-Request (Kopplung 2. Controller?)");
+  Serial.println("➡️ Sending Info Request (pairing second controller?)");
   pCtrl->writeValue((uint8_t*)infoRequest, sizeof(infoRequest), true);
   delay(200);
 
   // Subscribe notifications for measurement
   Serial.println("📡 Subscribe Measurement notifications...");
   if (!pMeas->subscribe(true, onMeasNotify)) {
-    Serial.println("❌ Subscribe auf Measurement fehlgeschlagen.");
+    Serial.println("❌ Failed to subscribe to Measurement notifications.");
     return false;
   }
 
@@ -577,11 +696,12 @@ static bool setupRideSession() {
   lastKeypressTime = millis();
   lastKeepaliveTime = millis();
   lastRideOnKeepaliveTime = millis();
-  Serial.println("✅ Ready: warte auf Button Events...");
+  Serial.println("✅ Ready: waiting for button events...");
   return true;
 }
 
-// Info-Request 00 08 00 als Wake/Keep-Alive an Control Point senden
+// Send Info Request (00 08 00)
+// as wake-up / keep-alive packet.
 static void sendKeepalive(NimBLERemoteCharacteristic* ctrl) {
   if (!ctrl) return;
   const uint8_t infoRequest[] = { 0x00, 0x08, 0x00 };
@@ -599,14 +719,14 @@ static void sendRideOnKeepalive(NimBLERemoteCharacteristic* ctrl) {
 void setup() {
   Serial.begin(115200);
   delay(1500);
-  Serial.println("Start ESP32-C3 (Zwift Click + OpenBikeControl)...");
+  Serial.println("Starting ESP32-C3 (Zwift Click + OpenBikeControl)...");
   onlyRightNextScan = false;
 #if USE_DUAL_CONNECTION
   pDeviceLeft = nullptr; pDeviceRight = nullptr;
   dualState = 0;
-  Serial.printf("Suche: '%s' – Dual: zuerst Linken (8), Handshake, dann Rechten (7)\n", targetName.c_str());
+  Serial.printf("Searching: '%s' – Dual: left (8) first, handshake, then right (7)\n", targetName.c_str());
 #else
-  Serial.printf("Suche: '%s' (zuerst linker 8, sonst rechter 7)\n", targetName.c_str());
+  Serial.printf("Searching: '%s' (left 8 first, otherwise right 7)\n", targetName.c_str());
 #endif
 
   NimBLEDevice::init(OBC_DEVICE_NAME);
@@ -615,8 +735,8 @@ void setup() {
   shiftQueue = xQueueCreate(12, sizeof(uint8_t));
   if (!shiftQueue) Serial.println("[OBC] ERROR: shift queue allocation failed");
 
-  // Jednocześnie uruchamiamy GATT Server (MyWhoosh/OpenBikeControl)
-  // i pozostawiamy centralne skanowanie/połączenia ze Zwift Click.
+  // Run GATT Server (MyWhoosh/OpenBikeControl)
+  // and central scanning/pairing with Zwift Click.
   initOBCGattServer();
   initOBCWiFi();
 
@@ -645,25 +765,25 @@ void loop() {
   }
 
 #if USE_DUAL_CONNECTION
-  // Phase 0: Timeout ohne Linken (8) → Phase 2: nach Rechten (7) suchen
+  // Phase 0: timeout without left controller (8) -> Phase 2: search for right controller (7)
   if (dualState == 0 && (millis() - scanStartTime >= SCAN_DUAL_WAIT_MS)) {
-    Serial.println("⏱️ Kein linker (8) – suche rechten (7)...");
+    Serial.println("⏱️ No left (8) controller – searching for right (7)...");
     dualState = 2;  // sofort, damit Callbacks Phase 2 sehen
     NimBLEDevice::getScan()->stop();
     delay(100);  // Scan sauber beenden
     scanStartTime = millis();
     NimBLEDevice::getScan()->start(0, false);
   }
-  // Phase 2: Timeout ohne Rechten (7) → nur mit Linkem weiter
+  // Phase 2: Timeout only right (7) found → only connect to left (8) next time
   if (dualState == 2 && (millis() - scanStartTime >= SCAN_DUAL_WAIT_MS)) {
-    Serial.println("⏱️ Rechter (7) nicht gefunden – nur linker (8) aktiv.");
+    Serial.println("⏱️ Right (7) controller not found – left (8) only.");
     NimBLEDevice::getScan()->stop();
     dualState = 4;
   }
 #else
-  // Nach Timeout: nur rechter (7) gefunden → mit 7 verbinden
+  // Timeout: only 7 found → connect to 7
   if (pDeviceCandidate && (millis() - scanStartTime >= SCAN_WAIT_MS)) {
-    Serial.println("⏱️ Kein linker (8) gefunden – verbinde mit rechten (7).");
+    Serial.println("⏱️ No left (8) controller found – connecting to right (7).");
     pDevice = pDeviceCandidate;
     pDeviceCandidate = nullptr;
     connectedDeviceId = ZWIFT_DEVICE_RIGHT;
@@ -673,11 +793,11 @@ void loop() {
 #endif
 
 #if !USE_DUAL_CONNECTION
-  // Mit linker (8) verbunden, aber 8 Sek ohne Tastendruck → trennen, beim nächsten Mal nur 7
+  // Connected to left (8), but no button press for 8 seconds -> disconnect and try right (7) next time
   if (pClient && pClient->isConnected() && connectedDeviceId == ZWIFT_DEVICE_LEFT &&
       (millis() - connectionTime >= NO_EVENT_TIMEOUT_MS) &&
       (millis() - lastKeypressTime >= NO_EVENT_TIMEOUT_MS)) {
-    Serial.println("⏱️ Linker (8) liefert keine Events – wechsle zu rechten (7).");
+    Serial.println("⏱️ Left (8) controller sends no events – switching to right (7).");
     onlyRightNextScan = true;
     connectedDeviceId = 0;
     pClient->disconnect();
@@ -685,15 +805,15 @@ void loop() {
 #endif
 
 #if USE_DUAL_CONNECTION
-  // Phase 1: nur Linken (8) verbinden + Handshake („Signal“), dann Scan für Rechten starten
+  // Phase 1: connect only to left (8) controller + handshake ("signal"), then scan for right
   if (doConnectDual && dualState == 1 && pDeviceLeft) {
     doConnectDual = false;
-    Serial.println("🔗 Verbinde mit linkem (8)...");
+    Serial.println("🔗 Connecting to left (8) controller...");
     pClient = NimBLEDevice::createClient();
     pClient->setConnectionParams(12, 24, 0, 200);
     pClient->setClientCallbacks(new DualClientCallbacks(), false);
     if (!pClient->connect(pDeviceLeft)) {
-      Serial.println("❌ Linker (8) fehlgeschlagen.");
+      Serial.println("❌ Left (8) controller connection failed.");
       delete pDeviceLeft; pDeviceLeft = nullptr;
       NimBLEDevice::deleteClient(pClient); pClient = nullptr;
       dualState = 0; scanStartTime = millis();
@@ -704,7 +824,7 @@ void loop() {
     pRcSvc = pClient->getService(RC_SERVICE_NEW);
     if (!pRcSvc) pRcSvc = pClient->getService(RC_SERVICE_OLD);
     if (!pRcSvc || !pickCharacteristicsByProperties(pRcSvc)) {
-      Serial.println("❌ Linker (8): Service/Chars fehlgeschlagen.");
+      Serial.println("❌ Left (8): failed to find service/characteristics.");
       pClient->disconnect();
       NimBLEDevice::deleteClient(pClient); pClient = nullptr;
       delete pDeviceLeft; pDeviceLeft = nullptr;
@@ -714,7 +834,7 @@ void loop() {
       return;
     }
     if (!setupRideSession()) {
-      Serial.println("❌ Linker (8): Handshake fehlgeschlagen.");
+      Serial.println("❌ Left (8): handshake failed.");
       pClient->disconnect();
       NimBLEDevice::deleteClient(pClient); pClient = nullptr;
       delete pDeviceLeft; pDeviceLeft = nullptr;
@@ -724,7 +844,7 @@ void loop() {
       return;
     }
     pClientLeft = pClient; pDualLeftMeas = pMeas; pDualLeftCtrl = pCtrl; pClient = nullptr;
-    Serial.println("✅ Linker (8) bereit (Handshake = Signal). Suche rechten (7)...");
+    Serial.println("✅ Left (8) ready (handshake = signal). Searching for right (7)...");
     dualState = 2;
     scanStartTime = millis();
     NimBLEDevice::getScan()->start(0, false);
@@ -732,14 +852,14 @@ void loop() {
     return;
   }
 
-  // Phase 3: Rechten (7) verbinden (zweiter Client)
+  // Phase 3: connect to right (7) controller (second client)
   if (dualState == 3 && pDeviceRight) {
-    Serial.println("🔗 Verbinde mit rechten (7)...");
+    Serial.println("🔗 Connecting to right (7) controller...");
     pClient = NimBLEDevice::createClient();
     pClient->setConnectionParams(12, 24, 0, 200);
     pClient->setClientCallbacks(new DualClientCallbacks(), false);
     if (!pClient->connect(pDeviceRight)) {
-      Serial.println("❌ Rechter (7) fehlgeschlagen.");
+      Serial.println("❌ Right (7) controller connection failed.");
       if (pClientLeft) { pClientLeft->disconnect(); NimBLEDevice::deleteClient(pClientLeft); pClientLeft = nullptr; }
       pDualLeftMeas = nullptr;
       NimBLEDevice::deleteClient(pClient); pClient = nullptr;
@@ -752,7 +872,7 @@ void loop() {
     pRcSvc = pClient->getService(RC_SERVICE_NEW);
     if (!pRcSvc) pRcSvc = pClient->getService(RC_SERVICE_OLD);
     if (!pRcSvc || !pickCharacteristicsByProperties(pRcSvc)) {
-      Serial.println("❌ Rechter (7): Service/Chars fehlgeschlagen.");
+      Serial.println("❌ Right (7): failed to find service/characteristics.");
       pClient->disconnect();
       if (pClientLeft) { pClientLeft->disconnect(); NimBLEDevice::deleteClient(pClientLeft); pClientLeft = nullptr; }
       NimBLEDevice::deleteClient(pClient); pClient = nullptr;
@@ -764,7 +884,7 @@ void loop() {
       return;
     }
     if (!setupRideSession()) {
-      Serial.println("❌ Rechter (7): Handshake fehlgeschlagen.");
+      Serial.println("❌ Right (7): handshake failed.");
       pClient->disconnect();
       if (pClientLeft) { pClientLeft->disconnect(); NimBLEDevice::deleteClient(pClientLeft); pClientLeft = nullptr; }
       NimBLEDevice::deleteClient(pClient); pClient = nullptr;
@@ -776,14 +896,20 @@ void loop() {
       return;
     }
     pClientRight = pClient; pDualRightMeas = pMeas; pDualRightCtrl = pCtrl; pClient = nullptr;
-    Serial.println("✅ Beide verbunden. [L]=Pfeile, [R]=YZBA+");
+    Serial.println("✅ Both controllers connected. [L]=arrows, [R]=YZBA+");
     dualState = 4;
     delay(200);
     return;
   }
 #endif
 
-  // Keep-Alive: Info-Request alle 5 s + optional RideOn alle 30 s (Clicks schlafen sonst nach ~1 min ein)
+  // Keep-alive:
+//
+// Send Info Request every 5 seconds.
+//
+// Optionally send RideOn every 30 seconds.
+//
+// Zwift Click enters standby after approximately 1 minute.
   if (KEEPALIVE_INTERVAL_MS > 0 || RIDEON_KEEPALIVE_MS > 0) {
     uint32_t now = millis();
 #if USE_DUAL_CONNECTION
@@ -816,7 +942,7 @@ void loop() {
   if (doConnect) {
     doConnect = false;
 
-    Serial.println("🔗 Verbinde...");
+    Serial.println("🔗 Connecting...");
 
     if (pClient == nullptr) {
       pClient = NimBLEDevice::createClient();
@@ -825,7 +951,7 @@ void loop() {
     }
 
     if (!pClient->connect(pDevice)) {
-      Serial.println("❌ Verbindung fehlgeschlagen.");
+      Serial.println("❌ Connection failed.");
       NimBLEDevice::deleteClient(pClient); pClient = nullptr;
       if (pDeviceCandidate) { delete pDeviceCandidate; pDeviceCandidate = nullptr; }
       scanStartTime = millis();
@@ -839,14 +965,14 @@ void loop() {
     if (!pRcSvc) pRcSvc = pClient->getService(RC_SERVICE_OLD);
 
     if (!pRcSvc) {
-      Serial.println("❌ RC Service nicht gefunden (weder FC82 noch 00000001...).");
+      Serial.println("❌ RC service not found (neither FC82 nor 00000001...).");
       pClient->disconnect();
       return;
     }
-    Serial.println("✅ RC Service gefunden.");
+    Serial.println("✅ RC service found.");
 
     if (!pickCharacteristicsByProperties(pRcSvc)) {
-      Serial.println("❌ Konnte RC Characteristics nicht sauber bestimmen.");
+      Serial.println("❌ Could not determine RC characteristics correctly.");
       pClient->disconnect();
       return;
     }
@@ -856,7 +982,7 @@ void loop() {
     Serial.printf("✅ RESP UUID: %s\n", pResp->getUUID().toString().c_str());
 
     if (!setupRideSession()) {
-      Serial.println("❌ Setup Session fehlgeschlagen, disconnect...");
+      Serial.println("❌ Setup session failed. Disconnecting...");
       pClient->disconnect();
       return;
     }
