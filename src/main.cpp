@@ -13,8 +13,8 @@
 // =============================
 // Enter test network credentials.
 // Later you only need to change these two values.
-static const char* WIFI_SSID = "MW40V_168D";
-static const char* WIFI_PASSWORD = "02854333";
+static const char* WIFI_SSID = "ap";
+static const char* WIFI_PASSWORD = "tapeWAREc182545";
 static const uint16_t OBC_TCP_PORT = 36867;
 
 static const char* OBC_DEVICE_NAME = "ESP32 BikeControl";
@@ -55,11 +55,11 @@ static const uint32_t NO_EVENT_TIMEOUT_MS = 8000; //
 // shorter than the standby timeout.
 
 
-static const uint32_t KEEPALIVE_INTERVAL_MS = 5000;   
+static const uint32_t KEEPALIVE_INTERVAL_MS = 2000;   
 // Additionally send "RideOn" every 30 seconds.
 // This may help keep the session active.
 // Set to 0 to disable.
-static const uint32_t RIDEON_KEEPALIVE_MS = 30000;
+static const uint32_t RIDEON_KEEPALIVE_MS = 3000;
 
 #define USE_DUAL_CONNECTION  0
 
@@ -67,7 +67,7 @@ static const uint32_t RIDEON_KEEPALIVE_MS = 30000;
 // 0 = only button events and short EVT messages
 // 1 = dump every notification as hex (debug)
 
-#define DEBUG_NOTIFY_RAW  1
+#define DEBUG_NOTIFY_RAW  0
 #if DEBUG_NOTIFY_RAW
   #define DEBUG_NOTIFY_MAX_BYTES  48
 #endif
@@ -184,12 +184,22 @@ static bool readVarint(const uint8_t* data, size_t len, size_t& i, uint32_t& out
 // https://www.makinolo.com/blog/2024/07/26/zwift-ride-protocol/
 struct Btn { uint32_t mask; const char* name; };
 static const Btn kButtons[] = {
-  { 0x00000001, "LEFT" },   { 0x00000002, "UP" },     { 0x00000004, "RIGHT" },  { 0x00000008, "DOWN" },
-  { 0x00000010, "A" },      { 0x00000020, "B" },      { 0x00000040, "Y" },      { 0x00000100, "Z" },  // Z = 0x100 according to .proto
-  { 0x00000200, "SHFT_UP_L" }, { 0x00000400, "SHFT_DN_L" },
-  { 0x00000800, "POWERUP_L" }, { 0x00001000, "ONOFF_L" },
-  { 0x00002000, "SHFT_UP_R" }, { 0x00004000, "SHFT_DN_R" },
-  { 0x00010000, "POWERUP_R" }, { 0x00020000, "ONOFF_R" },
+  { 0x00000001, "LEFT" },   
+  { 0x00000002, "UP" },     
+  { 0x00000004, "RIGHT" },  
+  { 0x00000008, "DOWN" },
+  { 0x00000010, "A" },      
+  { 0x00000020, "B" },      
+  { 0x00000040, "Y" },      
+  { 0x00000080, "Z" },  // Z = 0x100 according to .proto
+  { 0x00000200, "SHFT_UP_L" }, 
+  { 0x00000400, "SHFT_DN_L" },
+  { 0x00000800, "POWERUP_L" }, 
+  { 0x00001000, "ONOFF_L" },
+  { 0x00002000, "SHFT_UP_R" }, 
+  { 0x00004000, "SHFT_DN_R" },
+  { 0x00010000, "POWERUP_R" }, 
+  { 0x00020000, "ONOFF_R" },
 };
 static const size_t kNumButtons = sizeof(kButtons) / sizeof(kButtons[0]);
 
@@ -197,6 +207,8 @@ static void printPressedButtons(uint32_t buttonMap, const char* prefix = nullptr
   auto pressed = [&](uint32_t mask) -> bool { return (buttonMap & mask) == 0; };
   if (prefix) Serial.print(prefix);
 
+
+/**  
   // Zwift Click uses inverted bit logic: 0 = pressed.
   // Each Click has a separate set of SHIFT bits, so we track edges individually.
   static uint32_t previousLeftMap = 0xFFFFFFFFUL;
@@ -215,8 +227,56 @@ static void printPressedButtons(uint32_t buttonMap, const char* prefix = nullptr
       const uint8_t id = OBC_SHIFT_DOWN;
       if (shiftQueue) xQueueSend(shiftQueue, &id, 0);
     }
+  */
+
+// SHIFT mapping:
+  // Z = SHIFT UP
+  // A = SHIFT DOWN
+  // Button logic inverted: 0 = pressed
+
+    static uint32_t previousLeftMap  = 0xFFFFFFFFUL;
+    static uint32_t previousRightMap = 0xFFFFFFFFUL;
+    static uint32_t previousSingleMap = 0xFFFFFFFFUL;
+
+    const bool fromLeft  = (prefix != nullptr && strcmp(prefix, "[L] ") == 0);
+    const bool fromRight = (prefix != nullptr && strcmp(prefix, "[R] ") == 0);
+
+    uint32_t* previousMap = nullptr;
+    uint32_t upMask = 0;
+    uint32_t downMask = 0;
+
+    if (fromLeft) {
+        previousMap = &previousLeftMap;
+        upMask = 0x00000200UL;
+        downMask = 0x00000400UL;
+    }
+    else if (fromRight) {
+        previousMap = &previousRightMap;
+        upMask = 0x00002000UL;
+        downMask = 0x00004000UL;
+    }
+    else {
+        // Single connection:
+        // Z = SHIFT UP
+        // A = SHIFT DOWN
+        previousMap = &previousSingleMap;
+        upMask = 0x00000080UL;
+        downMask = 0x00000010UL;
+    }
+
+    if ((buttonMap & upMask) == 0 && (*previousMap & upMask) != 0) {
+        const uint8_t id = OBC_SHIFT_UP;
+        if (shiftQueue) xQueueSend(shiftQueue, &id, 0);
+    }
+
+    if ((buttonMap & downMask) == 0 && (*previousMap & downMask) != 0) {
+        const uint8_t id = OBC_SHIFT_DOWN;
+        if (shiftQueue) xQueueSend(shiftQueue, &id, 0);
+    }
+
+
     *previousMap = buttonMap;
-  }
+  
 
 #if LOG_COMPACT
 // One-line compact output:
@@ -479,6 +539,12 @@ class MyClientCallback : public NimBLEClientCallbacks {
 
   void onDisconnect(NimBLEClient* pclient, int reason) override {
     Serial.printf("❌ Disconnected (code: %d). Rescan...\n", reason);
+     Serial.printf(
+        "DISCONNECT client=%p left=%p right=%p reason=%d\n",
+        pclient,
+        pClientLeft,
+        pClientRight,
+        reason);
     pRcSvc = nullptr; pMeas = nullptr; pCtrl = nullptr; pResp = nullptr;
     if (pDeviceCandidate) { delete pDeviceCandidate; pDeviceCandidate = nullptr; }
     scanStartTime = millis();
@@ -618,7 +684,7 @@ static bool pickCharacteristicsByProperties(NimBLERemoteService* svc) {
 
 
 
-  if (pMeas && pCtrl && pResp) return true;
+  // if (pMeas && pCtrl && pResp) return true;
 // Otherwise inspect all characteristics
 // and infer their role from properties:
 //
@@ -653,6 +719,11 @@ for (auto* c : chars) {
 
 static bool setupRideSession() {
   // Subscribe to indications on the response characteristic.
+  Serial.printf(
+    "Resp canRead=%d canNotify=%d canIndicate=%d\n",
+    pResp->canRead(),
+    pResp->canNotify(),
+    pResp->canIndicate());
   if (pResp->canIndicate()) {
     if (!pResp->subscribe(true, onRespIndicate)) {
       Serial.println("⚠️ Could not subscribe to indications (Resp).");
@@ -667,7 +738,7 @@ static bool setupRideSession() {
 // "RideOn" through the response characteristic.
   const char* rideOn = "RideOn";
   Serial.println("➡️ Sending handshake: RideOn");
-  bool ok = pCtrl->writeValue((uint8_t*)rideOn, strlen(rideOn), true);
+  bool ok = pCtrl->writeValue((uint8_t*)rideOn, strlen(rideOn), false);
   if (!ok) {
     Serial.println("❌ RideOn write failed.");
     return false;
@@ -682,7 +753,7 @@ static bool setupRideSession() {
 // See Makinolo Ride protocol documentation.
   const uint8_t infoRequest[] = { 0x00, 0x08, 0x00 };
   Serial.println("➡️ Sending Info Request (pairing second controller?)");
-  pCtrl->writeValue((uint8_t*)infoRequest, sizeof(infoRequest), true);
+  pCtrl->writeValue((uint8_t*)infoRequest, sizeof(infoRequest), false);
   delay(200);
 
   // Subscribe notifications for measurement
@@ -705,12 +776,18 @@ static bool setupRideSession() {
 static void sendKeepalive(NimBLERemoteCharacteristic* ctrl) {
   if (!ctrl) return;
   const uint8_t infoRequest[] = { 0x00, 0x08, 0x00 };
-  ctrl->writeValue((uint8_t*)infoRequest, sizeof(infoRequest), true);
+  bool rc = ctrl->writeValue((uint8_t*)infoRequest, sizeof(infoRequest), false);
+      Serial.printf(
+        "[KEEPALIVE] sent rc=%d\n",
+        rc);
 }
 static void sendRideOnKeepalive(NimBLERemoteCharacteristic* ctrl) {
   if (!ctrl) return;
   const char* rideOn = "RideOn";
-  ctrl->writeValue((uint8_t*)rideOn, strlen(rideOn), true);
+  bool rc = ctrl->writeValue((uint8_t*)rideOn, strlen(rideOn), false);
+      Serial.printf(
+        "[RIDEON] sent rc=%d\n",
+        rc);
 }
 
 // =============================
@@ -946,7 +1023,7 @@ void loop() {
 
     if (pClient == nullptr) {
       pClient = NimBLEDevice::createClient();
-      pClient->setConnectionParams(12, 24, 0, 200);
+      pClient->setConnectionParams(12, 24, 0, 600);
       pClient->setClientCallbacks(new MyClientCallback(), false);
     }
 
