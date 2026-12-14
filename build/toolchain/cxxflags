@@ -1,4 +1,6 @@
--march=rv32imc_zicsr_zifencei
--mtune=esp-base
-"-specs=C:/Users/mciszynski/Documents/PlatformIO/Projects/zwiftclick_esp32/build/specs/picolibc.specs"
+-mlongcalls
+-fno-builtin-memcpy
+-fno-builtin-memset
+-fno-builtin-bzero
+"-specs=/home/marek/PlatformIO/Projects/zwiftclick_esp32/build/specs/picolibc.specs"
 -fno-rtti

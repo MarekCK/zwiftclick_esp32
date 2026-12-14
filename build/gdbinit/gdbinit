@@ -1,2 +1,2 @@
-source C:/Users/mciszynski/Documents/PlatformIO/Projects/zwiftclick_esp32/build/gdbinit/symbols
-source C:/Users/mciszynski/Documents/PlatformIO/Projects/zwiftclick_esp32/build/gdbinit/connect
+source /home/marek/PlatformIO/Projects/zwiftclick_esp32/build/gdbinit/symbols
+source /home/marek/PlatformIO/Projects/zwiftclick_esp32/build/gdbinit/connect

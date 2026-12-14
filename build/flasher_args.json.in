@@ -19,6 +19,6 @@
         "after"  : "hard-reset",
         "before" : "default-reset",
         "stub"   : true,
-        "chip"   : "esp32c3"
+        "chip"   : "esp32s3"
     }
 }
