@@ -199,11 +199,7 @@ static const Btn kButtons[] = {
   { 0x00000010, "A" },      
   { 0x00000020, "B" },      
   { 0x00000040, "Y" },      
-<<<<<<< HEAD
-  { 0x00000080, "Z" },  // Z = 0x100 according to .proto
-=======
-  { 0x00000100, "Z" },  // Z = 0x100 according to .proto
->>>>>>> fb281bf (keys A, Z, Y, B, + added')
+  { 0x00000080, "Z" },  
   { 0x00000200, "SHFT_UP_L" }, 
   { 0x00000400, "SHFT_DN_L" },
   { 0x00000800, "POWERUP_L" }, 
