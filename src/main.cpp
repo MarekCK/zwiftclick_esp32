@@ -142,8 +142,16 @@ static const NimBLEUUID OBC_BUTTON_UUID("d273f681-d548-419d-b9d1-fa0472345229");
 static const NimBLEUUID OBC_HAPTIC_UUID("d273f682-d548-419d-b9d1-fa0472345229");
 static const NimBLEUUID OBC_APP_INFO_UUID("d273f683-d548-419d-b9d1-fa0472345229");
 static const uint8_t OBC_MSG_BUTTON_STATE = 0x01;
-static const uint8_t OBC_SHIFT_UP = 0x01;
-static const uint8_t OBC_SHIFT_DOWN = 0x02;
+static const uint8_t OBC_SHIFT_UP       = 0x01;   //key Z
+static const uint8_t OBC_SHIFT_DOWN     = 0x02;   //key A
+static const uint8_t OBC_INC_DIFFICULTY = 0X30;   //key Y
+static const uint8_t OBC_DEC_DIFFICULTY = 0X31;   //key B
+static const uint8_t OBC_PAUSE          = 0x33;   //key +  switch sekwence
+static const uint8_t OBC_RESUME         = 0x34;   //key +  switch  sequence
+static const uint8_t OBC_LEFT           = 0x18;
+static const uint8_t OBC_RIGHT          = 0x19;
+static const uint8_t OBC_SKIP           = 0x32;
+static const uint8_t OBC_PREV           = 0x36;
 static const uint32_t OBC_BUTTON_RELEASE_MS = 50;
 
 static NimBLEServer* obcServer = nullptr;
@@ -191,7 +199,11 @@ static const Btn kButtons[] = {
   { 0x00000010, "A" },      
   { 0x00000020, "B" },      
   { 0x00000040, "Y" },      
+<<<<<<< HEAD
   { 0x00000080, "Z" },  // Z = 0x100 according to .proto
+=======
+  { 0x00000100, "Z" },  // Z = 0x100 according to .proto
+>>>>>>> fb281bf (keys A, Z, Y, B, + added')
   { 0x00000200, "SHFT_UP_L" }, 
   { 0x00000400, "SHFT_DN_L" },
   { 0x00000800, "POWERUP_L" }, 
@@ -204,13 +216,161 @@ static const Btn kButtons[] = {
 static const size_t kNumButtons = sizeof(kButtons) / sizeof(kButtons[0]);
 
 static void printPressedButtons(uint32_t buttonMap, const char* prefix = nullptr) {
-  auto pressed = [&](uint32_t mask) -> bool { return (buttonMap & mask) == 0; };
-  if (prefix) Serial.print(prefix);
+    static uint32_t previousLeftMap  = 0xFFFFFFFFUL;
+    static uint32_t previousRightMap = 0xFFFFFFFFUL;
+    static bool workoutPaused = false;
+
+    const bool fromLeft = prefix && strcmp(prefix, "[L] ") == 0;
+    const bool fromRight = prefix && strcmp(prefix, "[R] ") == 0;
+    uint32_t* previousMap = fromRight ? &previousRightMap : &previousLeftMap;
+
+    auto pressed = [buttonMap](uint32_t mask) -> bool {
+      return (buttonMap & mask) == 0;
+    };
+
+    auto justPressed = [buttonMap, previousMap](uint32_t mask) -> bool {
+        return ((buttonMap & mask) == 0) &&
+               ((*previousMap & mask) != 0);
+    };
+
+    auto sendOBC = [](uint8_t id) -> bool {
+        return shiftQueue &&
+               xQueueSend(shiftQueue, &id, 0) == pdTRUE;
+    };
+
+    // Wypisywanie nazw przycisków z kButtons[]
+    if (prefix) Serial.print(prefix);
+    Serial.print("KEY: ");
+    bool first = true;
+
+    for (size_t i = 0; i < kNumButtons; i++) {
+        if (pressed(kButtons[i].mask)) {
+            if (!first) Serial.print(", ");
+            Serial.print(kButtons[i].name);
+            first = false;
+        }
+    }
+
+    if (first) 
+      Serial.print("(none)");
+    Serial.println();
+
+    // Mapowanie przycisków na komendy OBC
+    if (fromRight) {
+        for (size_t i = 0; i < kNumButtons; i++) {
+            const Btn& btn = kButtons[i];
+            if (!justPressed(btn.mask))
+                continue;
+            uint8_t command = 0;
+            if (strcmp(btn.name, "Z") == 0) {
+                command = OBC_SHIFT_UP;
+            }
+            else if (strcmp(btn.name, "A") == 0) {
+                command = OBC_SHIFT_DOWN;
+            }
+            else if (strcmp(btn.name, "Y") == 0) {
+                command = OBC_INC_DIFFICULTY;
+            }
+            else if (strcmp(btn.name, "B") == 0) {
+                command = OBC_DEC_DIFFICULTY;
+            }
+            else if (strcmp(btn.name, "POWERUP_R") == 0) {
+                command = workoutPaused ? OBC_RESUME : OBC_PAUSE;
+                if (sendOBC(command)) {
+                    workoutPaused = !workoutPaused;
+                    Serial.printf(
+                        "[OBC] %s\n",
+                        workoutPaused ? "PAUSE" : "RESUME"
+                    );
+                }
+                continue;
+            }
+            if (command != 0 && sendOBC(command)) {
+                Serial.printf(
+                    "[OBC] %s -> 0x%02X\n",
+                    btn.name,
+                    command
+                );
+            }
+        }
+    }
+    *previousMap = buttonMap;
+}
+
+
+
+// static void printPressedButtons(uint32_t buttonMap, const char* prefix = nullptr) {
+//   auto pressed = [&](uint32_t mask) -> bool { return (buttonMap & mask) == 0; };
+//   if (prefix) Serial.print(prefix);
+// // Zwift Click: inverted logic (0 = pressed)
+
+//   static uint32_t previousLeftMap  = 0xFFFFFFFFUL;
+//   static uint32_t previousRightMap = 0xFFFFFFFFUL;
+//   // + działa naprzemiennie: PAUSE / RESUME
+//   static bool workoutPaused = false;
+//   const bool fromLeft = (prefix != nullptr && strcmp(prefix, "[L] ") == 0);
+//   const bool fromRight = (prefix != nullptr && strcmp(prefix, "[R] ") == 0);
+//   uint32_t* previousMap = fromRight ? &previousRightMap : &previousLeftMap;
+
+//   if (fromLeft || fromRight) {
+//       // Wysyłamy tylko nowe naciśnięcia
+//       auto justPressed = [&](uint32_t mask) -> bool {
+//           return ((buttonMap & mask) == 0) &&
+//                 ((*previousMap & mask) != 0);
+//       };
+//       auto sendOBC = [&](uint8_t id) {
+//           if (shiftQueue) {
+//               xQueueSend(shiftQueue, &id, 0);
+//           }
+//       };
+//       // SHIFT - osobne maski lewego i prawego Clicka
+//       const uint32_t upMask =
+//           fromLeft ? 0x00000200UL : 0x00002000UL;
+//       const uint32_t downMask =
+//           fromLeft ? 0x00000400UL : 0x00004000UL;
+//       if (justPressed(upMask)) {
+//           sendOBC(OBC_SHIFT_UP);
+//           Serial.println("[OBC] SHIFT UP");
+//       }
+//       if (justPressed(downMask)) {
+//           sendOBC(OBC_SHIFT_DOWN);
+//           Serial.println("[OBC] SHIFT DOWN");
+//       }
+//       // Pozostałe przyciski prawego Clicka
+//       if (fromRight) {
+//           // Y -> moc +
+//           if (justPressed(0x00000040UL)) {
+//               sendOBC(OBC_INC_DIFFICULTY);
+//               Serial.println("[OBC] POWER +");
+//           }
+//           // B -> moc -
+//           if (justPressed(0x00000020UL)) {
+//               sendOBC(OBC_DEC_DIFFICULTY);
+//               Serial.println("[OBC] POWER -");
+//           }
+//           // + -> PAUSE / RESUME naprzemiennie
+//           // Uwaga: maska + wymaga potwierdzenia z logów
+//           constexpr uint32_t PLUS_MASK = 0x00010000UL;
+//           if (justPressed(PLUS_MASK)) {
+//               const uint8_t command =
+//                   workoutPaused ? OBC_RESUME : OBC_PAUSE;
+//               if (shiftQueue &&
+//                   xQueueSend(shiftQueue, &command, 0) == pdTRUE) {
+//                   workoutPaused = !workoutPaused;
+//                   Serial.printf("[OBC] %s\n", workoutPaused ? "PAUSE" : "RESUME"
+//                   );
+//               }
+//           }
+//       }
+//       *previousMap = buttonMap;
+// }
+
 
 
 /**  
   // Zwift Click uses inverted bit logic: 0 = pressed.
   // Each Click has a separate set of SHIFT bits, so we track edges individually.
+<<<<<<< HEAD
   static uint32_t previousLeftMap = 0xFFFFFFFFUL;
   static uint32_t previousRightMap = 0xFFFFFFFFUL;
   const bool fromLeft = (prefix != nullptr && strcmp(prefix, "[L] ") == 0);
@@ -277,6 +437,26 @@ static void printPressedButtons(uint32_t buttonMap, const char* prefix = nullptr
 
     *previousMap = buttonMap;
   
+=======
+  // static uint32_t previousLeftMap = 0xFFFFFFFFUL;
+  // static uint32_t previousRightMap = 0xFFFFFFFFUL;
+  // const bool fromLeft = (prefix != nullptr && strcmp(prefix, "[L] ") == 0);
+  // const bool fromRight = (prefix != nullptr && strcmp(prefix, "[R] ") == 0);
+  // uint32_t* previousMap = fromRight ? &previousRightMap : &previousLeftMap;
+  // if (fromLeft || fromRight) {
+  //   const uint32_t upMask = fromLeft ? 0x00000200UL : 0x00002000UL;
+  //   const uint32_t downMask = fromLeft ? 0x00000400UL : 0x00004000UL;
+  //   if ((buttonMap & upMask) == 0 && (*previousMap & upMask) != 0) {
+  //     const uint8_t id = OBC_SHIFT_UP;
+  //     if (shiftQueue) xQueueSend(shiftQueue, &id, 0);
+  //   }
+  //   if ((buttonMap & downMask) == 0 && (*previousMap & downMask) != 0) {
+  //     const uint8_t id = OBC_SHIFT_DOWN;
+  //     if (shiftQueue) xQueueSend(shiftQueue, &id, 0);
+  //   }
+  //   *previousMap = buttonMap;
+  // }
+>>>>>>> fb281bf (keys A, Z, Y, B, + added')
 
 #if LOG_COMPACT
 // One-line compact output:
@@ -432,6 +612,8 @@ static void processOBCTcp() {
     while (obcTcpClient.available()) (void)obcTcpClient.read();
   }
 }
+
+
 
 static void initOBCWiFi() {
   WiFi.mode(WIFI_STA);
