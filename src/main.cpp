@@ -366,7 +366,6 @@ static void printPressedButtons(uint32_t buttonMap, const char* prefix = nullptr
 /**  
   // Zwift Click uses inverted bit logic: 0 = pressed.
   // Each Click has a separate set of SHIFT bits, so we track edges individually.
-<<<<<<< HEAD
   static uint32_t previousLeftMap = 0xFFFFFFFFUL;
   static uint32_t previousRightMap = 0xFFFFFFFFUL;
   const bool fromLeft = (prefix != nullptr && strcmp(prefix, "[L] ") == 0);
@@ -390,50 +389,50 @@ static void printPressedButtons(uint32_t buttonMap, const char* prefix = nullptr
   // A = SHIFT DOWN
   // Button logic inverted: 0 = pressed
 
-    static uint32_t previousLeftMap  = 0xFFFFFFFFUL;
-    static uint32_t previousRightMap = 0xFFFFFFFFUL;
-    static uint32_t previousSingleMap = 0xFFFFFFFFUL;
+    // static uint32_t previousLeftMap  = 0xFFFFFFFFUL;
+    // static uint32_t previousRightMap = 0xFFFFFFFFUL;
+    // static uint32_t previousSingleMap = 0xFFFFFFFFUL;
 
-    const bool fromLeft  = (prefix != nullptr && strcmp(prefix, "[L] ") == 0);
-    const bool fromRight = (prefix != nullptr && strcmp(prefix, "[R] ") == 0);
+    // const bool fromLeft  = (prefix != nullptr && strcmp(prefix, "[L] ") == 0);
+    // const bool fromRight = (prefix != nullptr && strcmp(prefix, "[R] ") == 0);
 
-    uint32_t* previousMap = nullptr;
-    uint32_t upMask = 0;
-    uint32_t downMask = 0;
+    // uint32_t* previousMap = nullptr;
+    // uint32_t upMask = 0;
+    // uint32_t downMask = 0;
 
-    if (fromLeft) {
-        previousMap = &previousLeftMap;
-        upMask = 0x00000200UL;
-        downMask = 0x00000400UL;
-    }
-    else if (fromRight) {
-        previousMap = &previousRightMap;
-        upMask = 0x00002000UL;
-        downMask = 0x00004000UL;
-    }
-    else {
-        // Single connection:
-        // Z = SHIFT UP
-        // A = SHIFT DOWN
-        previousMap = &previousSingleMap;
-        upMask = 0x00000080UL;
-        downMask = 0x00000010UL;
-    }
+    // if (fromLeft) {
+    //     previousMap = &previousLeftMap;
+    //     upMask = 0x00000200UL;
+    //     downMask = 0x00000400UL;
+    // }
+    // else if (fromRight) {
+    //     previousMap = &previousRightMap;
+    //     upMask = 0x00002000UL;
+    //     downMask = 0x00004000UL;
+    // }
+    // else {
+    //     // Single connection:
+    //     // Z = SHIFT UP
+    //     // A = SHIFT DOWN
+    //     previousMap = &previousSingleMap;
+    //     upMask = 0x00000080UL;
+    //     downMask = 0x00000010UL;
+    // }
 
-    if ((buttonMap & upMask) == 0 && (*previousMap & upMask) != 0) {
-        const uint8_t id = OBC_SHIFT_UP;
-        if (shiftQueue) xQueueSend(shiftQueue, &id, 0);
-    }
+    // if ((buttonMap & upMask) == 0 && (*previousMap & upMask) != 0) {
+    //     const uint8_t id = OBC_SHIFT_UP;
+    //     if (shiftQueue) xQueueSend(shiftQueue, &id, 0);
+    // }
 
-    if ((buttonMap & downMask) == 0 && (*previousMap & downMask) != 0) {
-        const uint8_t id = OBC_SHIFT_DOWN;
-        if (shiftQueue) xQueueSend(shiftQueue, &id, 0);
-    }
+    // if ((buttonMap & downMask) == 0 && (*previousMap & downMask) != 0) {
+    //     const uint8_t id = OBC_SHIFT_DOWN;
+    //     if (shiftQueue) xQueueSend(shiftQueue, &id, 0);
+    // }
 
 
-    *previousMap = buttonMap;
+    // *previousMap = buttonMap;
   
-=======
+
   // static uint32_t previousLeftMap = 0xFFFFFFFFUL;
   // static uint32_t previousRightMap = 0xFFFFFFFFUL;
   // const bool fromLeft = (prefix != nullptr && strcmp(prefix, "[L] ") == 0);
@@ -452,31 +451,31 @@ static void printPressedButtons(uint32_t buttonMap, const char* prefix = nullptr
   //   }
   //   *previousMap = buttonMap;
   // }
->>>>>>> fb281bf (keys A, Z, Y, B, + added')
 
-#if LOG_COMPACT
-// One-line compact output:
-// Example:
-//   KEY: LEFT
-//   [L] KEY: LEFT
-  Serial.print("KEY: ");
-  bool first = true;
-  for (size_t i = 0; i < kNumButtons; i++) {
-    if (pressed(kButtons[i].mask)) {
-      if (!first) Serial.print(", ");
-      Serial.print(kButtons[i].name);
-      first = false;
-    }
-  }
-  if (first) Serial.print("(none)");
-  Serial.println();
-#else
-  // Detailed output: each button on a separate line
-  for (size_t i = 0; i < kNumButtons; i++) {
-    if (pressed(kButtons[i].mask)) Serial.printf("  - %s\n", kButtons[i].name);
-  }
-#endif
-}
+
+// #if LOG_COMPACT
+// // One-line compact output:
+// // Example:
+// //   KEY: LEFT
+// //   [L] KEY: LEFT
+//   Serial.print("KEY: ");
+//   bool first = true;
+//   for (size_t i = 0; i < kNumButtons; i++) {
+//     if (pressed(kButtons[i].mask)) {
+//       if (!first) Serial.print(", ");
+//       Serial.print(kButtons[i].name);
+//       first = false;
+//     }
+//   }
+//   if (first) Serial.print("(none)");
+//   Serial.println();
+// #else
+//   // Detailed output: each button on a separate line
+//   for (size_t i = 0; i < kNumButtons; i++) {
+//     if (pressed(kButtons[i].mask)) Serial.printf("  - %s\n", kButtons[i].name);
+//   }
+// #endif
+// }
 
 // =============================
 // OpenBikeControl helpers
